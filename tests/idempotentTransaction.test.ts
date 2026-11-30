@@ -9,6 +9,14 @@ type Player = {
     death_count: number
 }
 
+type PlayerRequest = {
+    idempotency_key: string
+    player_id: string
+    session_id: string
+    death_cause: string
+    response: object
+}
+
 describe('recordDeath', () => {
     let container: StartedPostgreSqlContainer
     let pool: Pool
@@ -33,16 +41,11 @@ describe('recordDeath', () => {
         );`);
     })
 
-// 2	Record death with key A	201, count = 1
-// 3	Record another death with key B	201, count = 2
-// 4	Retry original request with key A	201, count = 1
-// 5	Query database	2 deaths, 2 request records
-
     async function createPlayer(playerId: string, deathCount: number = 0): Promise<QueryResult<Player>>  {
         return pool.query<Player>(`INSERT INTO players (id, death_count) VALUES ($1, $2) RETURNING id, death_count;`,  [playerId, deathCount]);
     }
 
-    it('runs integration test successfully', async () => {
+    it('replays the original response without incrementing the death count twice', async () => {
         const firstPlayerId = crypto.randomUUID()
         const firstPlayerCreation = await createPlayer(firstPlayerId);
         const firstSessionId = crypto.randomUUID()
@@ -70,21 +73,20 @@ describe('recordDeath', () => {
         expect(result2.statusCode).toEqual(201);
         expect(result2.deathCount).toEqual(2);
 
-         const result3 = await recordDeath(pool, {
+        const result3 = await recordDeath(pool, {
             playerId: firstPlayerId,
             sessionId: firstSessionId,
             deathCause: "fall",
             idempotencyKey: "A"
         });
         // test #3
-        expect(result3.statusCode).toEqual(201);
-        expect(result3.deathCount).toEqual(1);
+        expect(result3).toEqual(result1);
 
         const playersList = await pool.query<Player>(`SELECT * FROM players;`);
         expect(playersList.rowCount).toEqual(1);
         expect(playersList.rows[0].death_count).toEqual(2);
 
-        const playerRequestsList = await pool.query<Player>(`SELECT * FROM player_requests;`);
+        const playerRequestsList = await pool.query<PlayerRequest>(`SELECT * FROM player_requests;`);
         expect(playerRequestsList.rowCount).toEqual(2);
     }, 20_000);
 
