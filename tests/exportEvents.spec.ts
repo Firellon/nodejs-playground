@@ -30,30 +30,54 @@ class TestWritable extends Writable {
     }
 }
 
+class TestAsyncIterable {
+    private cleanupExecuted = false;
+    private itemsToProduce = 0;
+    private itemsProduced = 0;
+
+    constructor(itemsToProduce: number) {
+        this.cleanupExecuted = false;
+        this.itemsToProduce = itemsToProduce;
+        this.itemsProduced = 0;
+    }
+
+    get producedCount(): number {
+        return this.itemsProduced;
+    }
+
+    get isCleanupExecuted(): boolean {
+        return this.cleanupExecuted;
+    }
+
+    async *[Symbol.asyncIterator]() {
+        try {
+            for (var i = 1; i <= this.itemsToProduce; i++) {
+                this.itemsProduced++;
+                yield i;
+            }
+        } finally {
+            this.cleanupExecuted = true;
+        }
+        
+    }
+}
+
 describe('exportEventsPipeline', () => {
     it("successfully fails at the 3rd element passed to Writable", async () => {
-        let cleanupExecuted = false;
-        const asyncIterable = {
-            async *[Symbol.asyncIterator]() {
-                try {
-                    for (var i = 1; i < 6; i++) {
-                        yield i;
-                    }
-                } finally {
-                    cleanupExecuted = true;
-                }
-                
-            }
-        };
-        var testError = new Error(`Failed to process chunk 3 as expected`);
-        var testWritable = new TestWritable(3, testError);
+        const errorCount = 3;
+        const totalCount = 100_000;
+        const asyncIterable = new TestAsyncIterable(totalCount);
+        var testError = new Error(`Failed to process chunk ${errorCount} as expected`);
+        var testWritable = new TestWritable(errorCount, testError);
 
         await expect(
             exportEvents(asyncIterable, testWritable)
         ).rejects.toBe(testError);
-        expect(testWritable.writeCount).toEqual(3);
+        expect(testWritable.writeCount).toEqual(errorCount);
         expect(testWritable.destroyed).toBe(true);
-        
-        expect(cleanupExecuted).toBe(true);
+
+        expect(asyncIterable.isCleanupExecuted).toBe(true);
+        expect(asyncIterable.producedCount).toBeGreaterThanOrEqual(errorCount);
+        expect(asyncIterable.producedCount).toBeLessThan(totalCount);
     })
 });
