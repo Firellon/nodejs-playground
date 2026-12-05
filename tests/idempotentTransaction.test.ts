@@ -1,8 +1,8 @@
-import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it } from "vitest";
+import { afterAll, beforeAll, beforeEach, describe, expect, it } from "vitest";
 import { PostgreSqlContainer, StartedPostgreSqlContainer } from "@testcontainers/postgresql"
 
 import { Pool, QueryResult } from "pg";
-import { recordDeath } from "../src/idempotentTransaction";
+import { DeathRequest, recordDeath } from "../src/idempotentTransaction";
 
 type Player = {
     id: string
@@ -25,9 +25,6 @@ describe('recordDeath', () => {
         container = await new PostgreSqlContainer("postgres:13.3-alpine").start();
         const connectionUri = container.getConnectionUri();
         pool = new Pool({ connectionString: connectionUri });        
-    }, 20_000);
-
-    beforeEach(async () => {
         await pool.query(`CREATE TABLE players (
             id UUID PRIMARY KEY,
             death_count INTEGER NOT NULL DEFAULT 0
@@ -39,6 +36,12 @@ describe('recordDeath', () => {
             death_cause TEXT NOT NULL,
             response JSONB
         );`);
+    }, 20_000);
+
+    beforeEach(async () => {
+        await pool.query(`
+            TRUNCATE TABLE player_requests, players;
+        `);
     })
 
     async function createPlayer(playerId: string, deathCount: number = 0): Promise<QueryResult<Player>>  {
@@ -57,7 +60,7 @@ describe('recordDeath', () => {
             playerId: firstPlayerId,
             sessionId: firstSessionId,
             deathCause: "fall",
-            idempotencyKey: "A"
+            idempotencyKey: "1A"
         });
         // test #2
         expect(result1.statusCode).toEqual(201);
@@ -67,7 +70,7 @@ describe('recordDeath', () => {
             playerId: firstPlayerId,
             sessionId: firstSessionId,
             deathCause: "fire",
-            idempotencyKey: "B"
+            idempotencyKey: "1B"
         });
         // test #3
         expect(result2.statusCode).toEqual(201);
@@ -77,7 +80,7 @@ describe('recordDeath', () => {
             playerId: firstPlayerId,
             sessionId: firstSessionId,
             deathCause: "fall",
-            idempotencyKey: "A"
+            idempotencyKey: "1A"
         });
         // test #3
         expect(result3).toEqual(result1);
@@ -90,13 +93,48 @@ describe('recordDeath', () => {
         expect(playerRequestsList.rowCount).toEqual(2);
     }, 20_000);
 
-    afterEach(async () => {
-        await pool.query(`DROP TABLE players;`);
-        await pool.query(`DROP TABLE player_requests;`);
+    it('records a death exactly once under concurrent retries', async () => {
+        const firstPlayerId = crypto.randomUUID()
+        const firstPlayerCreation = await createPlayer(firstPlayerId);
+        const firstSessionId = crypto.randomUUID()
+        // test #1
+        expect(firstPlayerCreation.rowCount).toEqual(1);
+        expect(firstPlayerCreation.rows[0].death_count).toEqual(0);
+
+        const request: DeathRequest = {
+            playerId: firstPlayerId,
+            sessionId: firstSessionId,
+            deathCause: "fall",
+            idempotencyKey: "2A"
+        };
+
+        const outputs = await Promise.all(
+            Array.from({ length: 10 }, () => recordDeath(pool, request))
+        );
+
+        for (const output of outputs) {
+            expect(output).toEqual({
+                statusCode: 201,
+                deathCount: 1
+            });
+        }
+
+        const playersList = await pool.query<Player>(`SELECT * FROM players;`);
+        expect(playersList.rowCount).toEqual(1);
+        expect(playersList.rows[0].id).toBe(firstPlayerId);
+        expect(playersList.rows[0].death_count).toBe(1);
+
+        const playerRequestsList = await pool.query<PlayerRequest>(`SELECT * FROM player_requests;`);
+        expect(playerRequestsList.rowCount).toEqual(1);
+        expect(playerRequestsList.rows[0].idempotency_key).toBe("2A");
+        expect(playerRequestsList.rows[0].response).toEqual(outputs[0]);
     })
 
     afterAll(async () => {
-        await pool.end();
-        await container.stop();
-    }, 20_000)
+        try {
+            await pool?.end();
+        } finally {
+            await container?.stop();
+        }
+    }, 20_000);
 });
