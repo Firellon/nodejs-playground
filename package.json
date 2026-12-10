@@ -12,8 +12,13 @@
     "node": ">=22.12.0"
   },
   "devDependencies": {
+    "@testcontainers/postgresql": "^12.2.2",
     "@types/node": "^24.0.0",
+    "@types/pg": "^8.23.1",
     "typescript": "^5.9.0",
     "vitest": "^5.0.0"
+  },
+  "dependencies": {
+    "pg": "^8.23.1"
   }
 }
